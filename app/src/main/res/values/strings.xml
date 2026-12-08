@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SleepMaxxing</string>
+    <string name="alarm_channel_name">Sweet Relief Wakeup</string>
+    <string name="alarm_channel_description">Full-screen wakeups for scheduled surprise sleep relief alarms</string>
+</resources>
