@@ -1,10 +1,8 @@
 package com.saad.sweetrelief
 
 import android.Manifest
-import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,7 +27,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +52,7 @@ import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,11 +61,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -75,8 +74,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saad.sweetrelief.data.FrequencyPreset
 import com.saad.sweetrelief.data.SleepSettings
 import com.saad.sweetrelief.ui.MainViewModel
-import com.saad.sweetrelief.ui.PermissionHelper
 import com.saad.sweetrelief.ui.PermissionStatus
+import com.saad.sweetrelief.ui.theme.AlarmOledBg
 import com.saad.sweetrelief.ui.theme.CharcoalElevated
 import com.saad.sweetrelief.ui.theme.CharcoalSurface
 import com.saad.sweetrelief.ui.theme.CharcoalTrack
@@ -87,7 +86,6 @@ import com.saad.sweetrelief.ui.theme.InkSecondary
 import com.saad.sweetrelief.ui.theme.JddGold
 import com.saad.sweetrelief.ui.theme.JddGoldBright
 import com.saad.sweetrelief.ui.theme.JddGoldTint
-import com.saad.sweetrelief.ui.theme.JddSuccess
 import com.saad.sweetrelief.ui.theme.ObsidianBg
 import com.saad.sweetrelief.ui.theme.SleepMaxxingTheme
 import com.saad.sweetrelief.util.SleepTimeCalculator
@@ -136,7 +134,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateRealWakeUp = { viewModel.updateRealWakeUpMinutes(it) },
                     onSelectFrequency = { viewModel.updateFrequencyPreset(it) },
                     onToggleDay = { viewModel.toggleDayOfWeek(it) },
-                    onStartTest60Seconds = { viewModel.scheduleTestIn60Seconds() },
+                    onStartTestRun = { viewModel.scheduleTestRun() },
                     onCancelTest = { viewModel.cancelTestAlarm() }
                 )
             }
@@ -162,20 +160,23 @@ private fun SleepMaxxingDashboard(
     onUpdateRealWakeUp: (Int) -> Unit,
     onSelectFrequency: (FrequencyPreset) -> Unit,
     onToggleDay: (Int) -> Unit,
-    onStartTest60Seconds: () -> Unit,
+    onStartTestRun: () -> Unit,
     onCancelTest: () -> Unit
 ) {
-    val context = LocalContext.current
     var activePickerTarget by remember { mutableStateOf<TimePickerTarget?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
+    ) {
         onRefreshPermissions()
-        if (!granted) {
-            runCatching {
-                context.startActivity(PermissionHelper.buildAppNotificationSettingsIntent(context))
-            }
+    }
+
+    // Request Android 13+ notification permission silently via native dialog if not yet granted.
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !permissionStatus.notificationsGranted
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -194,103 +195,41 @@ private fun SleepMaxxingDashboard(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             // Minimal Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "SleepMaxxing",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = InkPrimary
-                )
-
-                Surface(
-                    shape = CircleShape,
-                    color = if (settings.isArmed) JddGoldTint else CharcoalSurface
-                ) {
-                    Text(
-                        text = if (settings.isArmed) "Active" else "Off",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = if (settings.isArmed) JddGoldBright else InkSecondary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            // 1. Permission Readiness Group
-            PermissionReadinessSection(
-                status = permissionStatus,
-                onRequestNotifications = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        runCatching {
-                            context.startActivity(
-                                PermissionHelper.buildAppNotificationSettingsIntent(context)
-                            )
-                        }
-                    }
-                },
-                onRequestFullScreenIntent = {
-                    runCatching {
-                        context.startActivity(
-                            PermissionHelper.buildFullScreenIntentSettingsIntent(context)
-                        )
-                    }.onFailure {
-                        runCatching {
-                            context.startActivity(PermissionHelper.buildAppDetailsIntent(context))
-                        }
-                    }
-                },
-                onRequestIgnoreBattery = {
-                    runCatching {
-                        context.startActivity(
-                            PermissionHelper.buildIgnoreBatteryOptimizationsIntent(context)
-                        )
-                    }.onFailure {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            )
-                        }
-                    }
-                }
+            Text(
+                text = "SleepMaxxing",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = InkPrimary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
 
-            // 2. Hero Stealth Panel
+            // 1. Active Hero Panel
             StealthHeroPanel(
                 settings = settings,
                 onToggleArmed = onToggleArmed,
                 onRerollNight = onRerollNight
             )
 
-            // 3. Schedule Group (JDD Setting List style)
+            // 2. Schedule Group
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 JddSectionLabel("SCHEDULE")
                 JddGroupedSurface {
                     JddSettingRow(
-                        title = "Nightly Window Start",
+                        title = "Start",
                         value = SleepTimeCalculator.formatMinutesOfDay(settings.windowStartMinutes),
                         onClick = { activePickerTarget = TimePickerTarget.WINDOW_START }
                     )
                     JddInsetDivider()
                     JddSettingRow(
-                        title = "Nightly Window End",
+                        title = "End",
                         value = SleepTimeCalculator.formatMinutesOfDay(settings.windowEndMinutes),
                         onClick = { activePickerTarget = TimePickerTarget.WINDOW_END }
                     )
                     JddInsetDivider()
                     JddSettingRow(
-                        title = "Real Morning Wake-Up",
-                        subtitle = "Used for your remaining sleep readout",
+                        title = "Actual Morning Wake-Up",
                         value = SleepTimeCalculator.formatMinutesOfDay(settings.realWakeUpMinutes),
                         valueColor = JddGoldBright,
                         onClick = { activePickerTarget = TimePickerTarget.REAL_WAKEUP }
@@ -298,7 +237,7 @@ private fun SleepMaxxingDashboard(
                 }
             }
 
-            // 4. Frequency & Days Group
+            // 3. Frequency & Days Group
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 JddSectionLabel("FREQUENCY & DAYS")
                 JddGroupedSurface {
@@ -306,7 +245,6 @@ private fun SleepMaxxingDashboard(
                         val selected = preset == settings.frequencyPreset
                         JddSelectablePresetRow(
                             title = preset.label,
-                            subtitle = preset.subtitle,
                             selected = selected,
                             onClick = { onSelectFrequency(preset) }
                         )
@@ -322,20 +260,23 @@ private fun SleepMaxxingDashboard(
                 }
             }
 
-            // 5. Verification Group
+            // 4. Verification Group
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 JddSectionLabel("VERIFICATION")
                 JddGroupedSurface {
-                    Test60SecondsRow(
-                        countdownSeconds = testCountdownSeconds,
-                        onStartTest = onStartTest60Seconds,
-                        onCancelTest = onCancelTest
-                    )
+                    TestRunRow(onClick = onStartTestRun)
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (testCountdownSeconds != null) {
+        FullScreenTestRunDialog(
+            countdownSeconds = testCountdownSeconds,
+            onCancel = onCancelTest
+        )
     }
 
     val currentTarget = activePickerTarget
@@ -346,9 +287,9 @@ private fun SleepMaxxingDashboard(
             TimePickerTarget.REAL_WAKEUP -> settings.realWakeUpMinutes
         }
         val title = when (currentTarget) {
-            TimePickerTarget.WINDOW_START -> "Nightly Window Start"
-            TimePickerTarget.WINDOW_END -> "Nightly Window End"
-            TimePickerTarget.REAL_WAKEUP -> "Real Morning Wake-Up"
+            TimePickerTarget.WINDOW_START -> "Start"
+            TimePickerTarget.WINDOW_END -> "End"
+            TimePickerTarget.REAL_WAKEUP -> "Actual Morning Wake-Up"
         }
         TimePickerModalDialog(
             title = title,
@@ -407,113 +348,6 @@ private fun JddInsetDivider() {
         thickness = 1.dp,
         color = HairlineDivider
     )
-}
-
-@Composable
-private fun PermissionReadinessSection(
-    status: PermissionStatus,
-    onRequestNotifications: () -> Unit,
-    onRequestFullScreenIntent: () -> Unit,
-    onRequestIgnoreBattery: () -> Unit
-) {
-    if (status.allGranted) {
-        return
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        JddSectionLabel("SYSTEM READINESS")
-        JddGroupedSurface {
-            PermissionActionRow(
-                title = "Notifications",
-                subtitle = "Required on Android 13+ for wakeup alerts",
-                granted = status.notificationsGranted,
-                actionLabel = "Allow",
-                onClick = onRequestNotifications
-            )
-            JddInsetDivider()
-            PermissionActionRow(
-                title = "Full-Screen Intent",
-                subtitle = "Required on Android 14+ to show over lock screen",
-                granted = status.fullScreenIntentGranted,
-                actionLabel = "Enable",
-                onClick = onRequestFullScreenIntent
-            )
-            JddInsetDivider()
-            PermissionActionRow(
-                title = "Ignore Battery Optimizations",
-                subtitle = "Keeps One UI from delaying midnight wakeups",
-                granted = status.batteryOptimizationIgnored,
-                actionLabel = "Unrestrict",
-                onClick = onRequestIgnoreBattery
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermissionActionRow(
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    actionLabel: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = InkPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = InkSecondary
-            )
-        }
-
-        if (granted) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(JddSuccess)
-                )
-                Text(
-                    text = "Granted",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = JddSuccess
-                )
-            }
-        } else {
-            OutlinedButton(
-                onClick = onClick,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, JddGold)
-            ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = JddGoldBright
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -667,7 +501,6 @@ private fun StealthHeroPanel(
 private fun JddSettingRow(
     title: String,
     value: String,
-    subtitle: String? = null,
     valueColor: Color = InkSecondary,
     onClick: () -> Unit
 ) {
@@ -675,29 +508,18 @@ private fun JddSettingRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = InkPrimary,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = InkPrimary
-            )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary
-                )
-            }
-        }
+                .padding(end = 12.dp)
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -721,7 +543,6 @@ private fun JddSettingRow(
 @Composable
 private fun JddSelectablePresetRow(
     title: String,
-    subtitle: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -730,29 +551,20 @@ private fun JddSelectablePresetRow(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .background(if (selected) JddGoldTint else Color.Transparent)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+            ),
+            color = if (selected) JddGoldBright else InkPrimary,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
-                ),
-                color = if (selected) JddGoldBright else InkPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = InkSecondary
-            )
-        }
+                .padding(end = 12.dp)
+        )
 
         if (selected) {
             Icon(
@@ -834,78 +646,103 @@ private fun ActiveDaysRow(
 }
 
 @Composable
-private fun Test60SecondsRow(
-    countdownSeconds: Int?,
-    onStartTest: () -> Unit,
-    onCancelTest: () -> Unit
+private fun TestRunRow(
+    onClick: () -> Unit
 ) {
-    if (countdownSeconds == null) {
-        Row(
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Test Run",
+            style = MaterialTheme.typography.bodyLarge,
+            color = InkPrimary
+        )
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = InkMuted,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun FullScreenTestRunDialog(
+    countdownSeconds: Int,
+    onCancel: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onStartTest)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .background(AlarmOledBg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 36.dp)
         ) {
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Test in 60 Seconds",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = InkPrimary
+                    text = "TEST RUN",
+                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.0.sp),
+                    color = InkMuted
                 )
-                Text(
-                    text = "Lock your phone after tapping to verify full-screen wakeup",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary
-                )
-            }
-            Text(
-                text = "Run",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = JddGoldBright
-            )
-        }
-    } else {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "Triggering in ${countdownSeconds}s",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = JddGoldBright
-                )
-                Text(
-                    text = "Lock your screen now to test",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary
-                )
-            }
-            OutlinedButton(
-                onClick = onCancelTest,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, HairlineDivider)
-            ) {
-                Text(
-                    text = "Cancel",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary
-                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Text(
+                        text = "${countdownSeconds}s",
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 88.sp,
+                            lineHeight = 92.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = JddGoldBright,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = "Lock your phone to verify full screen wake up and see if it's actually working.",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            lineHeight = 24.sp
+                        ),
+                        color = InkSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, HairlineDivider)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = InkPrimary
+                    )
+                }
             }
         }
     }

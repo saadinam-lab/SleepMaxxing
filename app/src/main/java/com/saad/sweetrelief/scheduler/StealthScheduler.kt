@@ -20,7 +20,7 @@ object StealthScheduler {
 
     private const val REQUEST_CODE_STEALTH_ALARM = 1001
     private const val REQUEST_CODE_TEST_ALARM = 1002
-    private const val TEST_DELAY_MILLIS = 60_000L
+    private const val TEST_DELAY_MILLIS = 15_000L
 
     /**
      * Picks a new random future trigger timestamp inside the user's Nightly Window, persists it
@@ -66,10 +66,10 @@ object StealthScheduler {
     }
 
     /**
-     * Schedules a one-off debug test alarm exactly 60 seconds from now via setExactAndAllowWhileIdle.
-     * Returns the trigger epoch millis for local UI countdown display of the 60-second debug timer.
+     * Schedules a one-off test alarm 15 seconds from now via setExactAndAllowWhileIdle.
+     * Returns the trigger epoch millis for local UI countdown display.
      */
-    fun scheduleTestIn60Seconds(context: Context): Long {
+    fun scheduleTestIn15Seconds(context: Context): Long {
         val appContext = context.applicationContext
         val triggerAtMillis = System.currentTimeMillis() + TEST_DELAY_MILLIS
         scheduleExactStealthWakeup(

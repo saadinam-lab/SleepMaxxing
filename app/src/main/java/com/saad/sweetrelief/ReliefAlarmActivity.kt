@@ -211,7 +211,7 @@ private fun ReliefWakeupScreen(
         ) {
             // Subtle Top Eyebrow
             Text(
-                text = if (isTestAlarm) "SLEEPMAXXING · 60S TEST" else "SLEEPMAXXING",
+                text = if (isTestAlarm) "SLEEPMAXXING · TEST" else "SLEEPMAXXING",
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.0.sp),
                 color = InkMuted
             )

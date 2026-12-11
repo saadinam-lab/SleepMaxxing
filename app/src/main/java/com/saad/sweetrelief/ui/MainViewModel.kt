@@ -114,8 +114,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun scheduleTestIn60Seconds() {
-        val triggerAtMillis = StealthScheduler.scheduleTestIn60Seconds(appContext)
+    fun scheduleTestRun() {
+        val triggerAtMillis = StealthScheduler.scheduleTestIn15Seconds(appContext)
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
             while (true) {
