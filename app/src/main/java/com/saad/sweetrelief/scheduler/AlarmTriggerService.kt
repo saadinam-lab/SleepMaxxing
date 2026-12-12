@@ -25,6 +25,7 @@ import com.saad.sweetrelief.SleepMaxxingApp
 import com.saad.sweetrelief.data.HiddenTargetVault
 import com.saad.sweetrelief.data.SleepSettings
 import com.saad.sweetrelief.data.SleepSettingsDataStore
+import com.saad.sweetrelief.util.SleepTimeCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.time.LocalTime
 
 data class ActiveAlarmState(
     val isRinging: Boolean = false,
@@ -45,8 +47,9 @@ data class ActiveAlarmState(
 )
 
 /**
- * Foreground Service that fires the full-screen lockscreen relief experience, plays the user's
- * system alarm sound on USAGE_ALARM, vibrates, and auto-stops after 45 seconds.
+ * Foreground Service that fires the full-screen lockscreen alarm, plays the user's
+ * system alarm sound on USAGE_ALARM, vibrates, retracts any heads-up banner once the
+ * full-screen alarm activity is visible, and auto-stops silently after 45 seconds.
  */
 class AlarmTriggerService : Service() {
 
@@ -57,6 +60,7 @@ class AlarmTriggerService : Service() {
     private var autoStopJob: Job? = null
     private var isStopping = false
     private var currentIsTestAlarm = false
+    private var hasRetractedHeadsUp = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -64,6 +68,12 @@ class AlarmTriggerService : Service() {
         when (intent?.action) {
             ACTION_DISMISS_ALARM -> {
                 stopAlarmAndScheduleNext()
+                return START_NOT_STICKY
+            }
+            ACTION_ACTIVITY_VISIBLE -> {
+                if (_activeAlarmState.value.isRinging && !isStopping) {
+                    retractHeadsUpBanner()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START_ALARM, null -> {
@@ -83,24 +93,24 @@ class AlarmTriggerService : Service() {
             return
         }
         isStopping = false
+        hasRetractedHeadsUp = false
         currentIsTestAlarm = isTestAlarm
 
         acquireServiceWakeLock()
 
         val vault = HiddenTargetVault(this)
         val fallbackSettings = vault.readFallbackSettings()
-        val notification = buildAlarmNotification(
+        val notification = buildTriggerNotification(
             realWakeUpMinutes = fallbackSettings.realWakeUpMinutes,
             isTestAlarm = isTestAlarm
         )
 
         startForeground(
-            NOTIFICATION_ID,
+            NOTIFICATION_ID_TRIGGER,
             notification,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
 
-        // Update state immediately and asynchronously refine realWakeUpMinutes from DataStore.
         val startedAt = System.currentTimeMillis()
         _activeAlarmState.value = ActiveAlarmState(
             isRinging = true,
@@ -126,38 +136,49 @@ class AlarmTriggerService : Service() {
         scheduleAutoStopCountdown()
     }
 
-    private fun buildAlarmNotification(
+    /**
+     * Switches the foreground service to a silent IMPORTANCE_LOW notification and cancels
+     * the IMPORTANCE_HIGH trigger notification so no heads-up banner overlaps the full-screen UI.
+     */
+    private fun retractHeadsUpBanner() {
+        if (hasRetractedHeadsUp) return
+        hasRetractedHeadsUp = true
+
+        val state = _activeAlarmState.value
+        val silentNotification = buildSilentOngoingNotification(
+            realWakeUpMinutes = state.realWakeUpMinutes,
+            isTestAlarm = state.isTestAlarm
+        )
+
+        runCatching {
+            startForeground(
+                NOTIFICATION_ID_ONGOING,
+                silentNotification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager?.cancel(NOTIFICATION_ID_TRIGGER)
+            serviceScope.launch {
+                delay(200L)
+                runCatching { notificationManager?.cancel(NOTIFICATION_ID_TRIGGER) }
+            }
+        }
+    }
+
+    private fun buildTriggerNotification(
         realWakeUpMinutes: Int,
         isTestAlarm: Boolean
     ): Notification {
-        val fullScreenIntent = Intent(this, ReliefAlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_REAL_WAKEUP_MINUTES, realWakeUpMinutes)
-            putExtra(StealthScheduler.EXTRA_IS_TEST_ALARM, isTestAlarm)
-        }
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            this,
-            REQUEST_CODE_FULL_SCREEN,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(this, AlarmTriggerService::class.java).apply {
-            action = ACTION_DISMISS_ALARM
-        }
-        val dismissPendingIntent = PendingIntent.getService(
-            this,
-            REQUEST_CODE_DISMISS,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val fullScreenPendingIntent = buildActivityPendingIntent(realWakeUpMinutes, isTestAlarm)
+        val dismissPendingIntent = buildDismissPendingIntent()
+        val remainingText = SleepTimeCalculator
+            .calculateRemainingSleep(LocalTime.now(), realWakeUpMinutes)
+            .compactRemainingText
 
         return NotificationCompat.Builder(this, SleepMaxxingApp.ALARM_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_moon)
-            .setContentTitle("SleepMaxxing Alarm")
-            .setContentText("Check your clock — sweet relief awaits")
+            .setContentTitle("Alarm")
+            .setContentText(remainingText)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -167,10 +188,70 @@ class AlarmTriggerService : Service() {
             .setContentIntent(fullScreenPendingIntent)
             .addAction(
                 R.drawable.ic_notification_moon,
-                "Back to Sleep",
+                "Stop",
                 dismissPendingIntent
             )
             .build()
+    }
+
+    private fun buildSilentOngoingNotification(
+        realWakeUpMinutes: Int,
+        isTestAlarm: Boolean
+    ): Notification {
+        val contentPendingIntent = buildActivityPendingIntent(realWakeUpMinutes, isTestAlarm)
+        val dismissPendingIntent = buildDismissPendingIntent()
+        val remainingText = SleepTimeCalculator
+            .calculateRemainingSleep(LocalTime.now(), realWakeUpMinutes)
+            .compactRemainingText
+
+        return NotificationCompat.Builder(this, SleepMaxxingApp.ALARM_ONGOING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_moon)
+            .setContentTitle("Alarm")
+            .setContentText(remainingText)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(true)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(contentPendingIntent)
+            .addAction(
+                R.drawable.ic_notification_moon,
+                "Stop",
+                dismissPendingIntent
+            )
+            .build()
+    }
+
+    private fun buildActivityPendingIntent(
+        realWakeUpMinutes: Int,
+        isTestAlarm: Boolean
+    ): PendingIntent {
+        val fullScreenIntent = Intent(this, ReliefAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_REAL_WAKEUP_MINUTES, realWakeUpMinutes)
+            putExtra(StealthScheduler.EXTRA_IS_TEST_ALARM, isTestAlarm)
+        }
+        return PendingIntent.getActivity(
+            this,
+            REQUEST_CODE_FULL_SCREEN,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildDismissPendingIntent(): PendingIntent {
+        val dismissIntent = Intent(this, AlarmTriggerService::class.java).apply {
+            action = ACTION_DISMISS_ALARM
+        }
+        return PendingIntent.getService(
+            this,
+            REQUEST_CODE_DISMISS,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun launchReliefActivity(realWakeUpMinutes: Int, isTestAlarm: Boolean) {
@@ -272,7 +353,8 @@ class AlarmTriggerService : Service() {
                 releaseServiceWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 val notificationManager = getSystemService(NotificationManager::class.java)
-                notificationManager?.cancel(NOTIFICATION_ID)
+                notificationManager?.cancel(NOTIFICATION_ID_TRIGGER)
+                notificationManager?.cancel(NOTIFICATION_ID_ONGOING)
                 stopSelf()
             }
         }
@@ -336,10 +418,12 @@ class AlarmTriggerService : Service() {
     companion object {
         const val ACTION_START_ALARM = "com.saad.sweetrelief.ACTION_START_ALARM"
         const val ACTION_DISMISS_ALARM = "com.saad.sweetrelief.ACTION_DISMISS_ALARM"
+        const val ACTION_ACTIVITY_VISIBLE = "com.saad.sweetrelief.ACTION_ACTIVITY_VISIBLE"
         const val EXTRA_REAL_WAKEUP_MINUTES = "extra_real_wakeup_minutes"
         const val AUTO_STOP_TIMEOUT_MS = 45_000L
 
-        private const val NOTIFICATION_ID = 4041
+        private const val NOTIFICATION_ID_TRIGGER = 4041
+        private const val NOTIFICATION_ID_ONGOING = 4042
         private const val REQUEST_CODE_FULL_SCREEN = 2001
         private const val REQUEST_CODE_DISMISS = 2002
         private const val WAKELOCK_TAG = "SleepMaxxing::AlarmTriggerServiceWakeLock"
@@ -351,7 +435,15 @@ class AlarmTriggerService : Service() {
             val intent = Intent(context, AlarmTriggerService::class.java).apply {
                 action = ACTION_DISMISS_ALARM
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+        }
+
+        fun notifyActivityVisible(context: Context) {
+            if (!_activeAlarmState.value.isRinging) return
+            val intent = Intent(context, AlarmTriggerService::class.java).apply {
+                action = ACTION_ACTIVITY_VISIBLE
+            }
+            runCatching { context.startService(intent) }
         }
     }
 }

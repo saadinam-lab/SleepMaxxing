@@ -21,6 +21,7 @@ class SleepTimeCalculatorTest {
         assertEquals(3, result.hours)
         assertEquals(42, result.minutes)
         assertEquals("YOU STILL HAVE 3 HRS 42 MINS LEFT TO SLEEP", result.bannerText)
+        assertEquals("3 hrs 42 mins left to sleep", result.compactRemainingText)
     }
 
     @Test
@@ -32,6 +33,7 @@ class SleepTimeCalculatorTest {
         assertEquals(7, result.hours)
         assertEquals(30, result.minutes)
         assertEquals("YOU STILL HAVE 7 HRS 30 MINS LEFT TO SLEEP", result.bannerText)
+        assertEquals("7 hrs 30 mins left to sleep", result.compactRemainingText)
     }
 
     @Test

@@ -13,16 +13,18 @@ data class RemainingSleepResult(
     val hours: Int,
     val minutes: Int,
     val totalMinutes: Int,
-    val bannerText: String
+    val bannerText: String,
+    val compactRemainingText: String
 )
 
 /**
- * Pure time-calculation helpers for stealth randomization and sweet-relief countdown formatting.
+ * Pure time-calculation helpers for stealth randomization and remaining sleep formatting.
  */
 object SleepTimeCalculator {
 
     private val secureRandom = SecureRandom()
     private val displayTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val alarmDigitsFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
 
     /**
      * Picks a hidden trigger timestamp inside a future night:
@@ -116,11 +118,29 @@ object SleepTimeCalculator {
             }
         }
 
+        val compactRemainingText = when {
+            diffMinutes == 0 -> "Time to wake up"
+            hours > 0 && minutes > 0 -> {
+                val hrWord = if (hours == 1) "hr" else "hrs"
+                val minWord = if (minutes == 1) "min" else "mins"
+                "$hours $hrWord $minutes $minWord left to sleep"
+            }
+            hours > 0 -> {
+                val hrWord = if (hours == 1) "hr" else "hrs"
+                "$hours $hrWord left to sleep"
+            }
+            else -> {
+                val minWord = if (minutes == 1) "min" else "mins"
+                "$minutes $minWord left to sleep"
+            }
+        }
+
         return RemainingSleepResult(
             hours = hours,
             minutes = minutes,
             totalMinutes = diffMinutes,
-            bannerText = bannerText
+            bannerText = bannerText,
+            compactRemainingText = compactRemainingText
         )
     }
 
@@ -132,5 +152,9 @@ object SleepTimeCalculator {
 
     fun formatCurrentClock(zoneId: ZoneId = ZoneId.systemDefault()): String {
         return ZonedDateTime.now(zoneId).toLocalTime().format(displayTimeFormatter)
+    }
+
+    fun formatAlarmClockDigits(zoneId: ZoneId = ZoneId.systemDefault()): String {
+        return ZonedDateTime.now(zoneId).toLocalTime().format(alarmDigitsFormatter)
     }
 }
